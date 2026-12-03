@@ -9,7 +9,9 @@
    which clocks the person in or out and returns a confirmation. No sign-in screen. Sign out forgets the phone.
    TAG ONLY + LOCATION: the owner can switch on "Staff clock with the tag only" (hides the clock button) and the
    location check (venue latitude, longitude, radius). Staff clocking goes through the server action "clock" or "tap",
-   which checks the phone's location. Managers and the owner are exempt. */
+   which checks the phone's location. Managers and the owner are exempt.
+   STAFF PINS: the server stores only a hash. The browser never receives a PIN. A new PIN is sent to the server once,
+   when a manager creates a staff member or types a new PIN for them. */
 (()=>{
 const URL0='https://hrnrmojaaxyfmdnmsokc.supabase.co',ANON='';/* ANON optional: anon key of the project */
 const FN=URL0+'/functions/v1/cbs-biz';
@@ -21,6 +23,7 @@ const KEYK='cbs_key_'+BIZ;
 const DTK='cbs_dtok_'+BIZ;/* remembered-phone token (tap to clock) */
 let TOK=null,INFO=null,NAME='';
 let TAP=null,SKIPTAP=false;/* TAP = last tap result; SKIPTAP = go straight to the normal sign-in screen */
+let SKIPPIN=false;/* true while saving an existing staff member without changing their PIN */
 let MB,MBL=0;/* MB: undefined = not loaded yet, null = no mailbox saved, object = saved mailbox (never contains the password) */
 const BKMS=30*60e3,KEEP=200,PFX='cbsystem-'+BIZ+'-',BKK='cbs_bk_'+BIZ;
 let BK={h:null,last:0,need:false,err:'',busy:0};/* BK.h = the backup folder the owner chose; BK.need = browser wants the owner to click once to allow it again */
@@ -68,9 +71,15 @@ pull=async function(){
   if(!c&&NAME)D.cfg.venue=NAME;
   enforce();
   save()};
+/* A staff PIN is sent to the server once (as "newpin") and is never kept in this browser. */
 put=function(r){
+  let np='';
+  if(r.t==='staff'){
+    const pin=String(r.pin||'');
+    if(!SKIPPIN&&/^\d{6}$/.test(pin))np=pin;
+    const{pin:_p,pinh:_h,...rest}=r;r=rest}
   D.rows=D.rows.filter(x=>x.id!=r.id);D.rows.push(r);save();
-  call({a:'put',token:TOK,row:r}).catch(e=>toast(e.message))};
+  call({a:'put',token:TOK,row:r,newpin:np||undefined}).catch(e=>toast(e.message))};
 rm=function(id){
   D.rows=D.rows.filter(x=>x.id!=id);save();
   call({a:'del',token:TOK,id}).catch(e=>toast(e.message))};
@@ -237,15 +246,26 @@ window.tGeoHere=()=>{
   e=>toast(e&&e.code===1?'Location is blocked for this site. Allow it in browser settings':'Could not get your location'),
   {enableHighAccuracy:true,timeout:15000,maximumAge:0})};
 
-/* staff form: hide what the plan does not include (inputs stay in the page so Save keeps working) */
+/* staff form: hide what the plan does not include (inputs stay in the page so Save keeps working).
+   The PIN box is blank for an existing person: leave it blank to keep their current PIN, or type 6 digits to set a new one. */
 const ED0=ed;
 ed=function(id){ED0(id);const f=F();
   if(f.max_departments===0){const s=$('#e_dept');if(s)hide(s.closest('.f'))}
-  if(!f.payroll_files){['bkn','bsc','bac'].forEach(k=>{const e=$('#e_'+k);if(e)hide(e.closest('.f'))})}};
+  if(!f.payroll_files){['bkn','bsc','bac'].forEach(k=>{const e=$('#e_'+k);if(e)hide(e.closest('.f'))})}
+  const p=$('#e_pin');
+  if(p){const row=p.closest('.f'),lab=row&&row.firstElementChild;
+    if(id&&staff().some(s=>s.id==id)){p.value='';p.placeholder='Blank = keep current';if(lab)lab.textContent='New PIN (optional)'}
+    else if(lab)lab.textContent='PIN (6 digits, shown once)'}};
 const ES0=es;
-es=async function(id){const f=F();
-  if(f.max_employees&&!staff().some(s=>s.id==id)&&staff().length>=f.max_employees){toast('Your plan allows '+f.max_employees+' staff');return}
-  return ES0(id)};
+es=async function(id){const f=F(),ex=staff().some(s=>s.id==id);
+  if(f.max_employees&&!ex&&staff().length>=f.max_employees){toast('Your plan allows '+f.max_employees+' staff');return}
+  const el=$('#e_pin');let shown='';
+  if(ex&&el&&!el.value.trim()){el.value='000000';SKIPPIN=true}/* existing person, PIN left blank: keep the current PIN */
+  else if(el)shown=el.value.trim();
+  try{await ES0(id)}finally{SKIPPIN=false}
+  /* a new person: show their login once. It cannot be looked up again later. */
+  if(!ex&&/^\d{6}$/.test(shown)&&staff().some(s=>s.id==id)){
+    const s=byId(id);alert('Login created for '+s.name+'. Write it down now: the PIN cannot be shown again.\n\nID: '+s.lid+'\nPIN: '+shown)}};
 const DA0=deptAdd;
 deptAdd=function(){const f=F();
   if(f.max_departments!==null&&f.max_departments!==undefined&&DP().length>=f.max_departments){toast('Your plan allows '+f.max_departments+' departments');return}
@@ -328,7 +348,7 @@ function bkTop(){const top=$('.top');if(!top)return;let b=$('#bkp');const show=!
   if(show&&!b){b=document.createElement('button');b.id='bkp';b.className='s sm';b.textContent='💾 Resume backup';b.onclick=()=>tBkNow();top.insertBefore(b,top.lastElementChild)}
   else if(!show&&b)b.remove()}
 function bkCard(){return `<div class=card style="margin-top:12px"><b>Automatic backup</b>
-  <p class=mu style="margin:6px 0">Saves a full copy of your staff, hours, holidays, payslips and settings to a folder on this computer every 30 minutes, while this page is open and you are signed in as Owner. For a cloud copy, choose a folder inside OneDrive, Google Drive or Dropbox. The newest ${KEEP} files are kept. Backups contain staff PINs and pay details, so pick a private folder.</p>
+  <p class=mu style="margin:6px 0">Saves a full copy of your staff, hours, holidays, payslips and settings to a folder on this computer every 30 minutes, while this page is open and you are signed in as Owner. For a cloud copy, choose a folder inside OneDrive, Google Drive or Dropbox. The newest ${KEEP} files are kept. Backups contain bank details, National Insurance numbers and pay details, so pick a private folder. Staff PINs are not included: after restoring a deleted person, set a new PIN for them.</p>
   <p class=mu id=bkst style="margin:6px 0">${bkStatus()}</p>
   <p style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">${bkOK()?'<button class="s sm" onclick="tBkPick()">Choose backup folder</button>':''}${BK.h?'<button class="s sm" onclick="tBkNow()">Back up now</button><button class="s sm" onclick="tBkStop()">Stop</button>':''}<button class="s sm" onclick="tBkDl()">Download backup file</button><button class="s sm" onclick="tBkRestore()">Restore from file</button></p></div>`}
 window.tBkPick=async()=>{
